@@ -1,0 +1,14 @@
+# Local / demo profile: seed data, dev token issuer. Never activate in a shared environment.
+spring:
+  datasource:
+    password: ${DB_PASSWORD:claimflow}
+  flyway:
+    locations: classpath:db/migration,classpath:db/seed
+
+claimflow:
+  security:
+    dev-tokens:
+      enabled: true
+  seed:
+    claims:
+      enabled: ${SEED_CLAIMS:true}

@@ -1,0 +1,31 @@
+# Assessment material — confidential / large, kept out of the repo
+*.pdf
+*.mp4
+*.code-workspace
+
+# Java / Maven
+target/
+!.mvn/wrapper/maven-wrapper.jar
+*.class
+*.log
+hs_err_pid*
+
+# Node / Angular
+node_modules/
+dist/
+.angular/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+perf/results/
+.ai-sessions/

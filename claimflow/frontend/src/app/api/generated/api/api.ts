@@ -1,0 +1,17 @@
+export * from './claimant.service';
+import { ClaimantService } from './claimant.service';
+export * from './claims.service';
+import { ClaimsService } from './claims.service';
+export * from './dev-auth.service';
+import { DevAuthService } from './dev-auth.service';
+export * from './exposure.service';
+import { ExposureService } from './exposure.service';
+export * from './handling.service';
+import { HandlingService } from './handling.service';
+export * from './notifications.service';
+import { NotificationsService } from './notifications.service';
+export * from './policies.service';
+import { PoliciesService } from './policies.service';
+export * from './workload.service';
+import { WorkloadService } from './workload.service';
+export const APIS = [ClaimantService, ClaimsService, DevAuthService, ExposureService, HandlingService, NotificationsService, PoliciesService, WorkloadService];

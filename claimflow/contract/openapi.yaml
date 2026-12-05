@@ -1,0 +1,1286 @@
+openapi: 3.1.0
+info:
+  title: ClaimFlow Claims API
+  version: 1.0.0
+  description: |
+    Motor and property claims platform for six APAC markets (SG, HK, AU, MY, TH, ID).
+
+    **Contract-first:** this file is the source of truth. The Spring Boot service implements interfaces
+    generated from it, and the Angular client is generated from it too.
+
+    **Auth:** every endpoint except `/api/v1/dev/**` needs `Authorization: Bearer <jwt>`.
+    Locally, get a token from `POST /api/v1/dev/token` using an id from `GET /api/v1/dev/users`.
+
+    **Errors:** every error is an RFC 9457 Problem Details document with a stable `code`.
+servers:
+  - url: http://localhost:8080
+    description: Local
+tags:
+  - name: Claimant
+    description: First notice of loss, tracking, responding to requests, withdrawal (role CLAIMANT)
+  - name: Claims
+    description: Claim detail, visible to the owning claimant and to staff in the claim's market
+  - name: Handling
+    description: Claims staff queue and lifecycle actions (role HANDLER; queue also MANAGER)
+  - name: Workload
+    description: Handler and team workload read models (eventually consistent, built from events)
+  - name: Exposure
+    description: Outstanding liability exposure (role MANAGER, eventually consistent)
+  - name: Policies
+    description: Claimant's own policies (role CLAIMANT)
+  - name: Notifications
+    description: Claimant notifications (stub delivery)
+  - name: DevAuth
+    description: Local-profile only. Issues signed JWTs for seeded demo users.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/claims:
+    post:
+      tags: [Claimant]
+      operationId: submitClaim
+      summary: Report an incident (first notice of loss)
+      description: |
+        Idempotent per claimant and `Idempotency-Key`. Retrying the same key with the same body returns
+        the original claim (header `Idempotent-Replayed: true`). Reusing a key with a different body returns 422.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitClaimRequest'
+      responses:
+        '201':
+          description: Claim created
+          headers:
+            Location:
+              description: URL of the new claim
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    get:
+      tags: [Handling]
+      operationId: searchClaims
+      summary: Claims queue for staff (filter, sort, page)
+      description: Handlers and managers see claims in their market. A regional manager sees all markets.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ClaimStatus'
+        - name: type
+          in: query
+          schema:
+            $ref: '#/components/schemas/ClaimType'
+        - name: market
+          in: query
+          schema:
+            $ref: '#/components/schemas/Market'
+        - name: assignee
+          in: query
+          description: '`me`, `unassigned`, or a handler id'
+          schema:
+            type: string
+            maxLength: 36
+          example: unassigned
+        - name: reportedFrom
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: reportedTo
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: q
+          in: query
+          description: Free text over claim number, policy number and claimant name
+          schema:
+            type: string
+            maxLength: 100
+          example: CLM-SG
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: sort
+          in: query
+          description: 'Whitelisted: reportedAt, incidentDate, claimNumber, status, reserve, updatedAt. Append `,asc` or `,desc`.'
+          schema:
+            type: string
+            default: reportedAt,desc
+            pattern: '^(reportedAt|incidentDate|claimNumber|status|reserve|updatedAt)(,(asc|desc))?$'
+      responses:
+        '200':
+          description: A page of claims
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimSummaryPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/claims/mine:
+    get:
+      tags: [Claimant]
+      operationId: listMyClaims
+      summary: The authenticated claimant's claims, newest first
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: A page of claims
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimSummaryPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/claims/{claimId}:
+    get:
+      tags: [Claims]
+      operationId: getClaim
+      summary: Claim detail including timeline, information requests, reserve history and allowed actions
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '200':
+          description: Claim detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/claims/{claimId}/withdraw:
+    post:
+      tags: [Claimant]
+      operationId: withdrawClaim
+      summary: Withdraw a claim that has not been picked up yet
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawRequest'
+      responses:
+        '200':
+          description: Claim withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/claims/{claimId}/information-requests/{requestId}/response:
+    post:
+      tags: [Claimant]
+      operationId: respondToInformationRequest
+      summary: Answer an open information request; the claim returns to UNDER_REVIEW
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InformationResponseRequest'
+      responses:
+        '200':
+          description: Response recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/claims/{claimId}/assignment:
+    post:
+      tags: [Handling]
+      operationId: pickUpClaim
+      summary: Self-assign a SUBMITTED claim; it moves to UNDER_REVIEW
+      description: If two handlers race, one wins and the other gets 409.
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '200':
+          description: Claim assigned to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/claims/{claimId}/information-requests:
+    post:
+      tags: [Handling]
+      operationId: requestInformation
+      summary: Ask the claimant for more information; the claim moves to AWAITING_INFORMATION
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestInformationRequest'
+      responses:
+        '201':
+          description: Information request created
+          headers:
+            Location:
+              description: URL of the new information request
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InformationRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/claims/{claimId}/information-requests/{requestId}:
+    get:
+      tags: [Claims]
+      operationId: getInformationRequest
+      summary: A single information request
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Information request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InformationRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/claims/{claimId}/reserve:
+    put:
+      tags: [Handling]
+      operationId: changeReserve
+      summary: Set the case reserve (in the policy currency)
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReserveChangeRequest'
+      responses:
+        '200':
+          description: Reserve updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /api/v1/claims/{claimId}/decision:
+    post:
+      tags: [Handling]
+      operationId: decideClaim
+      summary: Approve (with amount) or reject (with reason code) a claim under review
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+            examples:
+              approve:
+                value: { outcome: APPROVED, amount: 4200.00, notes: Repair quote verified }
+              reject:
+                value: { outcome: REJECTED, reasonCode: POLICY_EXCLUSION, notes: Wear and tear is excluded }
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /api/v1/claims/{claimId}/settlement:
+    post:
+      tags: [Handling]
+      operationId: settleClaim
+      summary: Settle an approved claim for the approved amount
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementRequest'
+      responses:
+        '200':
+          description: Claim settled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/workload/me:
+    get:
+      tags: [Workload]
+      operationId: getMyWorkload
+      summary: The calling handler's open claims by status and age
+      responses:
+        '200':
+          description: Workload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyWorkload'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/workload/team:
+    get:
+      tags: [Workload]
+      operationId: getTeamWorkload
+      summary: Per-handler workload and performance for the manager's market
+      responses:
+        '200':
+          description: Team workload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamWorkload'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/exposure:
+    get:
+      tags: [Exposure]
+      operationId: getExposure
+      summary: Outstanding liability exposure per currency, broken down by market and claim type
+      description: Sum of case reserves on open claims (SUBMITTED, UNDER_REVIEW, AWAITING_INFORMATION, APPROVED). Currencies are never added together.
+      responses:
+        '200':
+          description: Exposure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Exposure'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/policies/mine:
+    get:
+      tags: [Policies]
+      operationId: listMyPolicies
+      summary: The authenticated claimant's policies
+      responses:
+        '200':
+          description: Policies
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Policy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/notifications/mine:
+    get:
+      tags: [Notifications]
+      operationId: listMyNotifications
+      summary: Notifications sent to the authenticated claimant, newest first (max 50)
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/dev/users:
+    get:
+      tags: [DevAuth]
+      operationId: listDevUsers
+      summary: Seeded demo users (local profile only)
+      security: []
+      responses:
+        '200':
+          description: Demo users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DevUser'
+
+  /api/v1/dev/token:
+    post:
+      tags: [DevAuth]
+      operationId: issueDevToken
+      summary: Issue a signed JWT for a seeded demo user (local profile only)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenRequest'
+      responses:
+        '200':
+          description: Token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ClaimId:
+      name: claimId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 3f2b8c1e-6a2d-4c55-9a43-0d2a51f0b7aa
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated unique key (e.g. a UUID) per logical submission
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+      example: 6c1d2f0e-1b7a-4a8c-9d0e-2f3a4b5c6d7e
+    Page:
+      name: page
+      in: query
+      description: Zero-based page index
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        default: 0
+    Size:
+      name: size
+      in: query
+      description: Page size (max 100)
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  responses:
+    BadRequest:
+      description: Malformed request or field validation failure
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://claimflow.dev/problems/validation-failed
+            title: Validation failed
+            status: 400
+            code: VALIDATION_FAILED
+            errors:
+              - field: description
+                message: size must be between 10 and 4000
+    Unauthorized:
+      description: Missing or invalid bearer token
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Authenticated but not permitted (role or assignment)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://claimflow.dev/problems/not-assigned-handler
+            title: Not the assigned handler
+            status: 403
+            code: NOT_ASSIGNED_HANDLER
+    NotFound:
+      description: Resource does not exist or is not visible to the caller
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Illegal state transition or concurrent modification
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://claimflow.dev/problems/claim-illegal-transition
+            title: Illegal claim transition
+            status: 409
+            detail: Cannot settle a claim in status UNDER_REVIEW
+            code: CLAIM_ILLEGAL_TRANSITION
+    Unprocessable:
+      description: Business rule violation
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://claimflow.dev/problems/policy-not-active
+            title: Business rule violated
+            status: 422
+            detail: Policy SG-MTR-0001 was not active on 2026-01-03
+            code: POLICY_NOT_ACTIVE
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 Problem Details with a stable machine-readable code
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          example: CLAIM_ILLEGAL_TRANSITION
+        correlationId:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    Market:
+      type: string
+      enum: [SG, HK, AU, MY, TH, ID]
+      example: SG
+    ClaimType:
+      type: string
+      enum: [MOTOR, PROPERTY]
+      example: MOTOR
+    ClaimStatus:
+      type: string
+      enum: [SUBMITTED, UNDER_REVIEW, AWAITING_INFORMATION, APPROVED, REJECTED, SETTLED, WITHDRAWN]
+      example: UNDER_REVIEW
+    Role:
+      type: string
+      enum: [CLAIMANT, HANDLER, MANAGER]
+    RejectionReason:
+      type: string
+      enum: [NOT_COVERED, POLICY_EXCLUSION, INSUFFICIENT_EVIDENCE, LATE_NOTIFICATION, DUPLICATE_CLAIM, FRAUD_SUSPECTED, OTHER]
+      example: POLICY_EXCLUSION
+    DecisionOutcome:
+      type: string
+      enum: [APPROVED, REJECTED]
+    ClaimAction:
+      type: string
+      description: Actions the current caller may take on this claim right now
+      enum: [WITHDRAW, RESPOND, PICK_UP, REQUEST_INFORMATION, CHANGE_RESERVE, DECIDE, SETTLE]
+
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: number
+          example: 4200.00
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: SGD
+
+    SubmitClaimRequest:
+      type: object
+      required: [policyNumber, type, incidentDate, description, location, estimatedLoss]
+      properties:
+        policyNumber:
+          type: string
+          maxLength: 32
+          example: SG-MTR-0001
+        type:
+          $ref: '#/components/schemas/ClaimType'
+        incidentDate:
+          type: string
+          format: date
+          example: '2026-11-28'
+        description:
+          type: string
+          minLength: 10
+          maxLength: 4000
+          example: Rear-ended at a traffic light on Orchard Road. Rear bumper and boot lid damaged.
+        location:
+          type: string
+          minLength: 2
+          maxLength: 255
+          example: Orchard Road, Singapore
+        estimatedLoss:
+          type: number
+          minimum: 0.01
+          description: Claimant's estimate, in the policy currency
+          example: 4500.00
+
+    WithdrawRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          example: Settled privately with the other driver
+
+    InformationResponseRequest:
+      type: object
+      required: [response]
+      properties:
+        response:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          example: Police report number is SPF-2026-118833. Photos sent by email.
+
+    RequestInformationRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 5
+          maxLength: 2000
+          example: Please provide the police report number and photos of the damage.
+
+    ReserveChangeRequest:
+      type: object
+      required: [amount, reason]
+      properties:
+        amount:
+          type: number
+          minimum: 0
+          description: New reserve, in the claim currency
+          example: 3800.00
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          example: Workshop quote received
+
+    DecisionRequest:
+      type: object
+      required: [outcome]
+      properties:
+        outcome:
+          $ref: '#/components/schemas/DecisionOutcome'
+        amount:
+          type: number
+          minimum: 0.01
+          description: Required when APPROVED. In the claim currency, at most sum insured minus excess.
+          example: 4200.00
+        reasonCode:
+          $ref: '#/components/schemas/RejectionReason'
+        notes:
+          type: string
+          maxLength: 2000
+
+    SettlementRequest:
+      type: object
+      properties:
+        paymentReference:
+          type: string
+          maxLength: 64
+          example: PAY-20261205-0042
+
+    ClaimSummary:
+      type: object
+      required: [id, claimNumber, policyNumber, claimantName, type, market, status, incidentDate, reportedAt, reserve, ageDays]
+      properties:
+        id:
+          type: string
+          format: uuid
+        claimNumber:
+          type: string
+          example: CLM-SG-2026-000123
+        policyNumber:
+          type: string
+          example: SG-MTR-0001
+        claimantName:
+          type: string
+          example: Tan Wei Ming
+        type:
+          $ref: '#/components/schemas/ClaimType'
+        market:
+          $ref: '#/components/schemas/Market'
+        status:
+          $ref: '#/components/schemas/ClaimStatus'
+        incidentDate:
+          type: string
+          format: date
+        reportedAt:
+          type: string
+          format: date-time
+        assignedHandlerId:
+          type: string
+          format: uuid
+        reserve:
+          $ref: '#/components/schemas/Money'
+        ageDays:
+          type: integer
+          format: int32
+          description: Whole days since the claim was reported
+          example: 3
+
+    ClaimSummaryPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimSummary'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+
+    ClaimDetail:
+      type: object
+      required: [id, claimNumber, policyId, policyNumber, claimantId, claimantName, type, market, status, incidentDate, reportedAt, description, location, estimatedLoss, reserve, ageDays, version, timeline, informationRequests, reserveHistory, allowedActions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        claimNumber:
+          type: string
+          example: CLM-SG-2026-000123
+        policyId:
+          type: string
+          format: uuid
+        policyNumber:
+          type: string
+        claimantId:
+          type: string
+          format: uuid
+        claimantName:
+          type: string
+        type:
+          $ref: '#/components/schemas/ClaimType'
+        market:
+          $ref: '#/components/schemas/Market'
+        status:
+          $ref: '#/components/schemas/ClaimStatus'
+        incidentDate:
+          type: string
+          format: date
+        reportedAt:
+          type: string
+          format: date-time
+        description:
+          type: string
+        location:
+          type: string
+        assignedHandlerId:
+          type: string
+          format: uuid
+        estimatedLoss:
+          $ref: '#/components/schemas/Money'
+        reserve:
+          $ref: '#/components/schemas/Money'
+        approvedAmount:
+          $ref: '#/components/schemas/Money'
+        decision:
+          $ref: '#/components/schemas/Decision'
+        ageDays:
+          type: integer
+          format: int32
+        version:
+          type: integer
+          format: int64
+        timeline:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimelineEntry'
+        informationRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/InformationRequest'
+        reserveHistory:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReserveMovement'
+        allowedActions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimAction'
+
+    TimelineEntry:
+      type: object
+      required: [toStatus, actorId, occurredAt]
+      properties:
+        fromStatus:
+          $ref: '#/components/schemas/ClaimStatus'
+        toStatus:
+          $ref: '#/components/schemas/ClaimStatus'
+        actorId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+
+    InformationRequest:
+      type: object
+      required: [id, question, requestedBy, requestedAt, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        question:
+          type: string
+        requestedBy:
+          type: string
+          format: uuid
+        requestedAt:
+          type: string
+          format: date-time
+        response:
+          type: string
+        respondedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [OPEN, ANSWERED]
+
+    Decision:
+      type: object
+      required: [outcome, decidedBy, decidedAt]
+      properties:
+        outcome:
+          $ref: '#/components/schemas/DecisionOutcome'
+        amount:
+          $ref: '#/components/schemas/Money'
+        reasonCode:
+          $ref: '#/components/schemas/RejectionReason'
+        notes:
+          type: string
+        decidedBy:
+          type: string
+          format: uuid
+        decidedAt:
+          type: string
+          format: date-time
+
+    ReserveMovement:
+      type: object
+      required: [previous, current, reason, actorId, occurredAt]
+      properties:
+        previous:
+          $ref: '#/components/schemas/Money'
+        current:
+          $ref: '#/components/schemas/Money'
+        reason:
+          type: string
+        actorId:
+          type: string
+          format: uuid
+        occurredAt:
+          type: string
+          format: date-time
+
+    MyWorkload:
+      type: object
+      required: [handlerId, asOf, slaDays, totalOpen, underReview, awaitingInformation, approvedPendingSettlement, ageing, slaBreaches, unassignedInMarket]
+      properties:
+        handlerId:
+          type: string
+          format: uuid
+        asOf:
+          type: string
+          format: date-time
+          description: Time of the most recent event reflected in this view
+        slaDays:
+          type: integer
+          format: int32
+          example: 14
+        totalOpen:
+          type: integer
+          format: int32
+        underReview:
+          type: integer
+          format: int32
+        awaitingInformation:
+          type: integer
+          format: int32
+        approvedPendingSettlement:
+          type: integer
+          format: int32
+        ageing:
+          $ref: '#/components/schemas/AgeingBuckets'
+        slaBreaches:
+          type: integer
+          format: int32
+        unassignedInMarket:
+          type: integer
+          format: int32
+
+    AgeingBuckets:
+      type: object
+      required: [days0To7, days8To14, over14Days]
+      properties:
+        days0To7:
+          type: integer
+          format: int32
+        days8To14:
+          type: integer
+          format: int32
+        over14Days:
+          type: integer
+          format: int32
+
+    TeamWorkload:
+      type: object
+      required: [scope, asOf, slaDays, unassigned, handlers]
+      properties:
+        scope:
+          type: string
+          description: Market code, or APAC for a regional manager
+          example: SG
+        asOf:
+          type: string
+          format: date-time
+        slaDays:
+          type: integer
+          format: int32
+        unassigned:
+          type: integer
+          format: int32
+        handlers:
+          type: array
+          items:
+            $ref: '#/components/schemas/HandlerWorkload'
+
+    HandlerWorkload:
+      type: object
+      required: [handlerId, name, market, open, awaitingInformation, decidedLast30Days, slaBreaches]
+      properties:
+        handlerId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        market:
+          $ref: '#/components/schemas/Market'
+        open:
+          type: integer
+          format: int32
+        awaitingInformation:
+          type: integer
+          format: int32
+        decidedLast30Days:
+          type: integer
+          format: int32
+        averageDaysToDecision:
+          type: number
+          description: Mean days from report to decision, over decisions in the last 30 days. Absent if none.
+          example: 6.4
+        slaBreaches:
+          type: integer
+          format: int32
+          description: Open claims older than the SLA
+
+    Exposure:
+      type: object
+      required: [scope, asOf, currencies]
+      properties:
+        scope:
+          type: string
+          example: APAC
+        asOf:
+          type: string
+          format: date-time
+        currencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/CurrencyExposure'
+
+    CurrencyExposure:
+      type: object
+      required: [currency, outstanding, openClaims, breakdown]
+      properties:
+        currency:
+          type: string
+          example: SGD
+        outstanding:
+          type: number
+          example: 1284500.00
+        openClaims:
+          type: integer
+          format: int32
+        breakdown:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExposureLine'
+
+    ExposureLine:
+      type: object
+      required: [market, type, outstanding, openClaims]
+      properties:
+        market:
+          $ref: '#/components/schemas/Market'
+        type:
+          $ref: '#/components/schemas/ClaimType'
+        outstanding:
+          type: number
+        openClaims:
+          type: integer
+          format: int32
+
+    Policy:
+      type: object
+      required: [id, policyNumber, product, market, currency, sumInsured, excess, effectiveFrom, expiresOn, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        policyNumber:
+          type: string
+          example: SG-MTR-0001
+        product:
+          $ref: '#/components/schemas/ClaimType'
+        market:
+          $ref: '#/components/schemas/Market'
+        currency:
+          type: string
+        sumInsured:
+          $ref: '#/components/schemas/Money'
+        excess:
+          $ref: '#/components/schemas/Money'
+        effectiveFrom:
+          type: string
+          format: date
+        expiresOn:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [ACTIVE, LAPSED, CANCELLED]
+
+    Notification:
+      type: object
+      required: [id, claimId, eventType, message, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        claimId:
+          type: string
+          format: uuid
+        claimNumber:
+          type: string
+        eventType:
+          type: string
+          example: ClaimApproved
+        message:
+          type: string
+          example: Good news — your claim CLM-SG-2026-000123 has been approved for SGD 4,200.00.
+        createdAt:
+          type: string
+          format: date-time
+
+    DevUser:
+      type: object
+      required: [id, name, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        market:
+          $ref: '#/components/schemas/Market'
+        description:
+          type: string
+          example: SG motor & property handler
+
+    DevTokenRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+          format: uuid
+
+    TokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn, user]
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          format: int64
+          example: 28800
+        user:
+          $ref: '#/components/schemas/DevUser'

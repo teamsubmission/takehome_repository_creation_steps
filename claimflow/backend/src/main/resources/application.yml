@@ -1,0 +1,129 @@
+# 12-factor: every environment-specific value comes from an env var; defaults are safe for local use only.
+spring:
+  application:
+    name: claims-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/claimflow}
+    username: ${DB_USERNAME:claimflow}
+    password: ${DB_PASSWORD:}
+    hikari:
+      # Sized for ~50 concurrent API users + relay + 2 consumers: requests hold a connection only for the
+      # transaction (open-in-view off), so 20 is ample; more just adds Postgres contention.
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: 3000
+      max-lifetime: 1800000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+        default_batch_fetch_size: 32
+        generate_statistics: ${HIBERNATE_STATISTICS:false}
+  flyway:
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 30000
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        isolation.level: read_committed
+    listener:
+      ack-mode: record
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+  cache:
+    type: redis
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+  mvc:
+    problemdetails:
+      enabled: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Production: point at Keycloak / Entra ID. Empty here; the local profile uses dev tokens instead.
+          issuer-uri: ${JWT_ISSUER_URI:}
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db,redis,kafka
+  metrics:
+    tags:
+      application: claims-service
+
+logging:
+  structured:
+    format:
+      console: ${LOG_FORMAT:ecs}
+  level:
+    org.apache.kafka: WARN
+
+# Swagger UI at /swagger-ui.html. It shows the hand-written contract (contract/openapi.yaml, copied
+# into the jar at build time) rather than a spec re-generated from code. Note: springdoc only
+# registers the UI when api-docs is enabled, so it must stay true even though we don't use it.
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    url: /openapi.yaml
+
+claimflow:
+  outbox:
+    poll-interval: ${OUTBOX_POLL_INTERVAL:250ms}
+    batch-size: 200
+  kafka:
+    partitions: 3
+  cache:
+    ttl: ${CACHE_TTL:30s}
+  workload:
+    sla-days: 14
+  security:
+    dev-tokens:
+      enabled: false
+  seed:
+    claims:
+      enabled: false
+      count: 500
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}

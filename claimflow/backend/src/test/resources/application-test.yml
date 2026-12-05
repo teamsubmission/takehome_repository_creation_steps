@@ -1,0 +1,24 @@
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/seed
+  jpa:
+    properties:
+      hibernate:
+        generate_statistics: true
+
+logging:
+  level:
+    root: WARN
+    com.claimflow: INFO
+
+claimflow:
+  outbox:
+    poll-interval: 100ms
+  cache:
+    ttl: 30s
+  security:
+    dev-tokens:
+      enabled: true
+  seed:
+    claims:
+      enabled: false
